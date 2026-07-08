@@ -8,7 +8,13 @@ import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import com.tailscale.ipn.BuildConfig
 
-data class InstalledApp(val name: String, val packageName: String)
+data class InstalledApp(
+    val name: String,
+    val packageName: String,
+    // Whether this is a system app (pre-installed / part of the OS image). Used to let users
+    // collapse the typically-large set of system apps they rarely need to control individually.
+    val isSystem: Boolean = false,
+)
 
 class InstalledAppsManager(
     val packageManager: PackageManager,
@@ -21,9 +27,10 @@ class InstalledAppsManager(
           InstalledApp(
               name = it.loadLabel(packageManager).toString(),
               packageName = it.packageName,
+              isSystem = (it.flags and ApplicationInfo.FLAG_SYSTEM) != 0,
           )
         }
-        .sortedBy { it.name }
+        .sortedBy { it.name.lowercase() }
   }
 
   private val appIsIncluded: (ApplicationInfo) -> Boolean = { app ->
