@@ -210,6 +210,18 @@ open class IPNService : VpnService(), libtailscale.IPNService {
     }
 
     if (allowPackages) {
+      // Our own app must also be routed through the tunnel. Some traffic
+      // originates from Tailscale's own process over an OS socket bound to our
+      // UID rather than the userspace netstack — most importantly the exit-node
+      // DNS forwarder, which dials the exit node's peerapi (…:PORT/dns-query) to
+      // resolve names. In allowed-apps mode only the selected apps are routed
+      // via the VPN, so without this our own UID is left on the underlying
+      // network and cannot reach the exit node's tailnet address; DNS then times
+      // out and every included app fails to resolve anything. (In excluded-apps
+      // mode our app is implicitly routed, so this only bites the allow path.)
+      // The WireGuard transport sockets are protected and bypass the VPN
+      // regardless, so routing our own app through the tunnel does not loop.
+      allowApp(b, applicationContext.packageName)
       for (packageName in packagesList) {
         TSLog.d(TAG, "Including app: $packageName")
         allowApp(b, packageName)
