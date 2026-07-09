@@ -8,6 +8,7 @@ import androidx.lifecycle.viewModelScope
 import com.tailscale.ipn.App
 import com.tailscale.ipn.mdm.MDMSettings
 import com.tailscale.ipn.mdm.SettingState
+import com.tailscale.ipn.ui.model.SplitTunnelBackup
 import com.tailscale.ipn.ui.util.InstalledApp
 import com.tailscale.ipn.ui.util.InstalledAppsManager
 import com.tailscale.ipn.ui.util.set
@@ -40,6 +41,22 @@ data class SplitTunnelAppList(
     val loading: Boolean = true,
 )
 
+/**
+ * A validated backup that the user is about to import, together with the counts the confirmation
+ * dialog needs to explain what will happen.
+ *
+ * [notInstalledCount] apps are kept but only take effect once installed. [canMerge] is true only
+ * when the backup's mode matches the current mode; merging across modes is disallowed because the
+ * same package would flip meaning (included vs excluded).
+ */
+data class SplitTunnelImportPreview(
+    val backup: SplitTunnelBackup,
+    val totalCount: Int,
+    val notInstalledCount: Int,
+    val currentCount: Int,
+    val canMerge: Boolean,
+)
+
 class SplitTunnelAppPickerViewModel : ViewModel() {
   val installedAppsManager = InstalledAppsManager(packageManager = App.get().packageManager)
 
@@ -59,6 +76,16 @@ class SplitTunnelAppPickerViewModel : ViewModel() {
   val allowSelected: StateFlow<Boolean> = MutableStateFlow(App.get().allowSelectedPackages())
   val showHeaderMenu: StateFlow<Boolean> = MutableStateFlow(false)
   val showSwitchDialog: StateFlow<Boolean> = MutableStateFlow(false)
+
+  // Packages that are part of the stored selection but not installed on this device (typically
+  // restored from a backup before the app was reinstalled). They are kept and re-saved so editing
+  // the list never drops them, but they are not shown in the picker (there is no app to show).
+  val notInstalledSelected: StateFlow<Set<String>> = MutableStateFlow(emptySet())
+
+  // A validated backup awaiting the user's replace/merge choice; non-null shows the confirm dialog.
+  val pendingImport: StateFlow<SplitTunnelImportPreview?> = MutableStateFlow(null)
+  // Set when an import failed validation; non-null shows an error dialog.
+  val importError: StateFlow<SplitTunnelBackup.ParseError?> = MutableStateFlow(null)
 
   // The raw search term as typed by the user. [filteredApps] debounces this before filtering.
   val searchTerm: StateFlow<String> = MutableStateFlow("")
@@ -119,9 +146,12 @@ class SplitTunnelAppPickerViewModel : ViewModel() {
 
   private fun initSelectedPackageNames() {
     allowSelected.set(App.get().allowSelectedPackages())
+    val stored = App.get().selectedPackageNames().toSet()
+    val installed = installedApps.value.map { it.packageName }.toSet()
+    // Remember stored packages that aren't installed here so a later edit doesn't drop them.
+    notInstalledSelected.set(stored - installed)
     selectedPackageNames.set(
-        App.get()
-            .selectedPackageNames()
+        stored
             .let {
               if (!allowSelected.value) {
                 it.union(App.get().builtInDisallowedPackageNames)
@@ -129,7 +159,7 @@ class SplitTunnelAppPickerViewModel : ViewModel() {
                 it
               }
             }
-            .intersect(installedApps.value.map { it.packageName }.toSet())
+            .intersect(installed)
             .toList())
   }
 
@@ -193,7 +223,84 @@ class SplitTunnelAppPickerViewModel : ViewModel() {
     saveJob =
         viewModelScope.launch {
           delay(500) // Wait to batch multiple rapid updates
-          App.get().updateUserSelectedPackages(selectedPackageNames.value)
+          // Union with not-installed packages so edits never drop entries restored from a backup
+          // for apps that aren't installed yet.
+          App.get()
+              .updateUserSelectedPackages(
+                  (selectedPackageNames.value + notInstalledSelected.value).distinct())
         }
+  }
+
+  /**
+   * Serializes the current selection (mode + chosen packages, with human-readable labels) to a
+   * backup JSON string. Built-in disallowed packages are omitted: they are applied automatically on
+   * every device, so there is no need to carry them in the backup.
+   */
+  fun buildBackupJson(): String {
+    val labelByPkg = installedApps.value.associate { it.packageName to it.name }
+    val builtIn = App.get().builtInDisallowedPackageNames.toSet()
+    val packages =
+        (selectedPackageNames.value + notInstalledSelected.value)
+            .distinct()
+            .filterNot { builtIn.contains(it) }
+            .map { it to (labelByPkg[it] ?: "") }
+    return SplitTunnelBackup.encode(allowSelected.value, packages)
+  }
+
+  /** Suggested file name for an exported backup, e.g. `tailscale-split-tunnel-2026-07-10.json`. */
+  fun backupFileName(): String {
+    val date = java.time.LocalDate.now().toString()
+    return "tailscale-split-tunnel-$date.json"
+  }
+
+  /**
+   * Validates [text] as a backup and, on success, stages it in [pendingImport] for the user to
+   * confirm; on failure sets [importError]. Called from both the file picker and clipboard paste.
+   */
+  fun prepareImport(text: String) {
+    SplitTunnelBackup.decode(text)
+        .onSuccess { backup ->
+          val installed = installedApps.value.map { it.packageName }.toSet()
+          val pkgs = backup.apps.map { it.pkg }.filter { it.isNotEmpty() }.distinct()
+          val current = (selectedPackageNames.value + notInstalledSelected.value).distinct().size
+          pendingImport.set(
+              SplitTunnelImportPreview(
+                  backup = backup,
+                  totalCount = pkgs.size,
+                  notInstalledCount = pkgs.count { !installed.contains(it) },
+                  currentCount = current,
+                  canMerge = backup.allowSelected == allowSelected.value))
+        }
+        .onFailure {
+          importError.set(
+              (it as? SplitTunnelBackup.BackupParseException)?.error
+                  ?: SplitTunnelBackup.ParseError.NOT_A_BACKUP)
+        }
+  }
+
+  /**
+   * Applies the staged [pendingImport]. [replace] overwrites the current selection and switches to
+   * the backup's mode; otherwise the backup is merged into the current selection (only offered when
+   * the modes already match). Restarts the VPN and refreshes the displayed state.
+   */
+  fun applyImport(replace: Boolean) {
+    val preview = pendingImport.value ?: return
+    val backupPkgs = preview.backup.apps.map { it.pkg }.filter { it.isNotEmpty() }.distinct()
+    if (replace) {
+      App.get().importUserSelectedPackages(preview.backup.allowSelected, backupPkgs)
+    } else {
+      val current = (selectedPackageNames.value + notInstalledSelected.value).distinct()
+      App.get().importUserSelectedPackages(allowSelected.value, (current + backupPkgs).distinct())
+    }
+    pendingImport.set(null)
+    initSelectedPackageNames()
+  }
+
+  fun dismissImport() {
+    pendingImport.set(null)
+  }
+
+  fun dismissImportError() {
+    importError.set(null)
   }
 }

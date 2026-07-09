@@ -739,6 +739,23 @@ open class UninitializedApp : Application() {
     this.restartVPN()
   }
 
+  /**
+   * Atomically sets both the split-tunnel mode and the selected packages, then restarts the VPN.
+   * Used when importing a backup: unlike [switchUserSelectedPackages] (which intentionally clears
+   * the selection when the user flips the mode), this preserves the imported selection while also
+   * setting the mode it was captured in. Package names that are not installed are kept; the VPN
+   * builder skips them until the app is installed.
+   */
+  fun importUserSelectedPackages(allowSelected: Boolean, packageNames: List<String>) {
+    getUnencryptedPrefs()
+        .edit()
+        .putBoolean(ALLOW_SELECTED_APPS_KEY, allowSelected)
+        .putStringSet(SELECTED_APPS_KEY, packageNames.filter { it.isNotEmpty() }.toSet())
+        .apply()
+
+    this.restartVPN()
+  }
+
   fun selectedPackageNames(): List<String> {
     return getUnencryptedPrefs().getStringSet(SELECTED_APPS_KEY, emptySet())?.toList()
         ?: emptyList()

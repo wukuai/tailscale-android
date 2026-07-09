@@ -3,8 +3,15 @@
 
 package com.tailscale.ipn.ui.view
 
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -37,21 +44,27 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.graphics.drawable.toBitmap
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.tailscale.ipn.App
 import com.tailscale.ipn.R
+import com.tailscale.ipn.ui.model.SplitTunnelBackup
 import com.tailscale.ipn.ui.theme.onWarning
 import com.tailscale.ipn.ui.theme.ts_color_light_blue
 import com.tailscale.ipn.ui.theme.warning
@@ -59,6 +72,7 @@ import com.tailscale.ipn.ui.util.InstalledApp
 import com.tailscale.ipn.ui.util.Lists
 import com.tailscale.ipn.ui.util.set
 import com.tailscale.ipn.ui.viewModel.SplitTunnelAppPickerViewModel
+import com.tailscale.ipn.ui.viewModel.SplitTunnelImportPreview
 
 @Composable
 fun SplitTunnelAppPickerView(
@@ -75,6 +89,36 @@ fun SplitTunnelAppPickerView(
   val mdmExcludedPackages by model.mdmExcludedPackages.collectAsState()
   val showHeaderMenu by model.showHeaderMenu.collectAsState()
   val showSwitchDialog by model.showSwitchDialog.collectAsState()
+  val pendingImport by model.pendingImport.collectAsState()
+  val importError by model.importError.collectAsState()
+
+  val context = LocalContext.current
+  val clipboard = LocalClipboardManager.current
+  // The selection is managed by MDM: hide backup controls since the user's own selection is ignored.
+  val managed =
+      mdmIncludedPackages.value?.isNotEmpty() == true || mdmExcludedPackages.value?.isNotEmpty() == true
+
+  var showExportChooser by remember { mutableStateOf(false) }
+  var showImportChooser by remember { mutableStateOf(false) }
+
+  val exportFileLauncher =
+      rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) {
+          uri ->
+        if (uri != null) {
+          val ok = writeTextToUri(context, uri, model.buildBackupJson())
+          if (ok) {
+            Toast.makeText(context, R.string.split_tunnel_saved, Toast.LENGTH_SHORT).show()
+          } else {
+            Toast.makeText(context, R.string.split_tunnel_export_failed, Toast.LENGTH_SHORT).show()
+          }
+        }
+      }
+  val importFileLauncher =
+      rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+          model.prepareImport(readTextFromUri(context, uri) ?: "")
+        }
+      }
 
   if (showSwitchDialog) {
     SwitchAlertDialog(
@@ -87,6 +131,93 @@ fun SplitTunnelAppPickerView(
     )
   }
 
+  if (showExportChooser) {
+    BackupMethodDialog(
+        title = stringResource(R.string.export_method_title),
+        options =
+            listOf(
+                stringResource(R.string.export_to_file) to
+                    {
+                      showExportChooser = false
+                      exportFileLauncher.launch(model.backupFileName())
+                    },
+                stringResource(R.string.export_share) to
+                    {
+                      showExportChooser = false
+                      shareText(context, model.buildBackupJson())
+                    },
+                stringResource(R.string.export_copy) to
+                    {
+                      showExportChooser = false
+                      clipboard.setText(AnnotatedString(model.buildBackupJson()))
+                      Toast.makeText(context, R.string.split_tunnel_copied, Toast.LENGTH_SHORT)
+                          .show()
+                    }),
+        onDismiss = { showExportChooser = false },
+    )
+  }
+
+  if (showImportChooser) {
+    BackupMethodDialog(
+        title = stringResource(R.string.import_method_title),
+        options =
+            listOf(
+                stringResource(R.string.import_from_file) to
+                    {
+                      showImportChooser = false
+                      importFileLauncher.launch(arrayOf("application/json", "text/*"))
+                    },
+                stringResource(R.string.import_paste) to
+                    {
+                      showImportChooser = false
+                      val text = clipboard.getText()?.text
+                      if (text.isNullOrBlank()) {
+                        Toast.makeText(
+                                context, R.string.split_tunnel_clipboard_empty, Toast.LENGTH_SHORT)
+                            .show()
+                      } else {
+                        model.prepareImport(text)
+                      }
+                    }),
+        onDismiss = { showImportChooser = false },
+    )
+  }
+
+  pendingImport?.let { preview ->
+    ImportConfirmDialog(
+        preview = preview,
+        onApply = { replace ->
+          model.applyImport(replace = replace)
+          Toast.makeText(
+                  context,
+                  context.getString(R.string.split_tunnel_imported, preview.totalCount),
+                  Toast.LENGTH_SHORT)
+              .show()
+        },
+        onDismiss = { model.dismissImport() },
+    )
+  }
+
+  importError?.let { err ->
+    val message =
+        when (err) {
+          SplitTunnelBackup.ParseError.NEWER_VERSION ->
+              stringResource(R.string.import_error_newer_version)
+          SplitTunnelBackup.ParseError.NOT_A_BACKUP ->
+              stringResource(R.string.import_error_not_a_backup)
+        }
+    AlertDialog(
+        onDismissRequest = { model.dismissImportError() },
+        title = { Text(stringResource(R.string.import_failed_title)) },
+        text = { Text(message) },
+        confirmButton = {
+          TextButton(onClick = { model.dismissImportError() }) {
+            Text(stringResource(R.string.ok))
+          }
+        },
+    )
+  }
+
   Scaffold(
       topBar = {
         Header(
@@ -94,7 +225,13 @@ fun SplitTunnelAppPickerView(
             onBack = backToSettings,
             actions = {
               Row {
-                FusMenu(viewModel = model, onSwitchClick = { model.showSwitchDialog.set(true) })
+                FusMenu(
+                    viewModel = model,
+                    showBackupItems = !managed,
+                    onSwitchClick = { model.showSwitchDialog.set(true) },
+                    onExportClick = { showExportChooser = true },
+                    onImportClick = { showImportChooser = true },
+                )
                 IconButton(onClick = { model.showHeaderMenu.set(!showHeaderMenu) }) {
                   Icon(Icons.Default.MoreVert, "menu")
                 }
@@ -422,7 +559,13 @@ private fun AppRow(
 }
 
 @Composable
-fun FusMenu(viewModel: SplitTunnelAppPickerViewModel, onSwitchClick: (() -> Unit)) {
+fun FusMenu(
+    viewModel: SplitTunnelAppPickerViewModel,
+    showBackupItems: Boolean,
+    onSwitchClick: (() -> Unit),
+    onExportClick: (() -> Unit),
+    onImportClick: (() -> Unit),
+) {
   val expanded by viewModel.showHeaderMenu.collectAsState()
   val allowSelected by viewModel.allowSelected.collectAsState()
 
@@ -441,7 +584,146 @@ fun FusMenu(viewModel: SplitTunnelAppPickerViewModel, onSwitchClick: (() -> Unit
                 if (allowSelected) R.string.switch_to_select_to_exclude
                 else R.string.switch_to_select_to_include),
     )
+    if (showBackupItems) {
+      MenuItem(
+          onClick = {
+            viewModel.showHeaderMenu.set(false)
+            onExportClick()
+          },
+          text = stringResource(R.string.export_selection),
+      )
+      MenuItem(
+          onClick = {
+            viewModel.showHeaderMenu.set(false)
+            onImportClick()
+          },
+          text = stringResource(R.string.import_selection),
+      )
+    }
   }
+}
+
+/**
+ * A small dialog listing the ways to export or import (save to file / share / copy, or open file /
+ * paste). Each entry is a full-width clickable row; the caller supplies the label + action.
+ */
+@Composable
+private fun BackupMethodDialog(
+    title: String,
+    options: List<Pair<String, () -> Unit>>,
+    onDismiss: () -> Unit,
+) {
+  AlertDialog(
+      onDismissRequest = onDismiss,
+      title = { Text(title) },
+      text = {
+        Column {
+          options.forEach { (label, action) ->
+            Text(
+                label,
+                style = MaterialTheme.typography.bodyLarge,
+                modifier = Modifier.fillMaxWidth().clickable(onClick = action).padding(vertical = 14.dp),
+            )
+          }
+        }
+      },
+      confirmButton = {},
+      dismissButton = {
+        TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) }
+      },
+  )
+}
+
+/**
+ * Confirms an import, spelling out the backup's mode, how many apps it holds, how many aren't
+ * installed yet, and what the user currently has. Offers Replace always and Merge only when the
+ * backup's mode matches the current one (see [SplitTunnelImportPreview.canMerge]).
+ */
+@Composable
+private fun ImportConfirmDialog(
+    preview: SplitTunnelImportPreview,
+    onApply: (replace: Boolean) -> Unit,
+    onDismiss: () -> Unit,
+) {
+  val modeText =
+      stringResource(
+          if (preview.backup.allowSelected) R.string.import_mode_include
+          else R.string.import_mode_exclude)
+  AlertDialog(
+      onDismissRequest = onDismiss,
+      title = { Text(stringResource(R.string.import_confirm_title)) },
+      text = {
+        Column {
+          Text(
+              stringResource(
+                  R.string.import_confirm_body,
+                  preview.totalCount,
+                  modeText,
+                  preview.currentCount))
+          if (preview.notInstalledCount > 0) {
+            Spacer(Modifier.height(8.dp))
+            Text(
+                stringResource(R.string.import_not_installed_note, preview.notInstalledCount),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+          }
+        }
+      },
+      confirmButton = {
+        Row {
+          if (preview.canMerge) {
+            TextButton(
+                onClick = {
+                  onApply(false)
+                  onDismiss()
+                }) {
+                  Text(stringResource(R.string.import_merge))
+                }
+          }
+          TextButton(
+              onClick = {
+                onApply(true)
+                onDismiss()
+              }) {
+                Text(stringResource(R.string.import_replace))
+              }
+        }
+      },
+      dismissButton = {
+        TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) }
+      },
+  )
+}
+
+private fun writeTextToUri(context: Context, uri: Uri, text: String): Boolean =
+    try {
+      context.contentResolver.openOutputStream(uri)?.use { it.write(text.toByteArray()) }
+      true
+    } catch (e: Exception) {
+      false
+    }
+
+// Reads the picked document, capped so an accidentally-chosen huge file can't exhaust memory. A
+// backup is tiny; anything beyond the cap is treated as unreadable and fails import validation.
+private fun readTextFromUri(context: Context, uri: Uri, cap: Int = 1_000_000): String? =
+    try {
+      context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { reader ->
+        val buf = CharArray(cap)
+        val n = reader.read(buf, 0, cap)
+        if (n <= 0) "" else String(buf, 0, n)
+      }
+    } catch (e: Exception) {
+      null
+    }
+
+private fun shareText(context: Context, text: String) {
+  val send =
+      Intent(Intent.ACTION_SEND).apply {
+        type = "text/plain"
+        putExtra(Intent.EXTRA_TEXT, text)
+      }
+  context.startActivity(Intent.createChooser(send, null))
 }
 
 @Composable
