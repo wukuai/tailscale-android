@@ -489,6 +489,7 @@ private fun AppList(
                 app = app,
                 checked = true,
                 enabled = !builtInDisallowedPackageNames.contains(app.packageName),
+                alwaysExcluded = builtInDisallowedPackageNames.contains(app.packageName),
                 modifier = Modifier.animateItem(),
             )
           }
@@ -504,6 +505,7 @@ private fun AppList(
                 app = app,
                 checked = selectedPackageNames.contains(app.packageName),
                 enabled = !builtInDisallowedPackageNames.contains(app.packageName),
+                alwaysExcluded = builtInDisallowedPackageNames.contains(app.packageName),
                 modifier = Modifier.animateItem(),
             )
           }
@@ -529,6 +531,9 @@ private fun AppRow(
     app: InstalledApp,
     checked: Boolean,
     enabled: Boolean,
+    // True for apps Tailscale always keeps out of the tunnel (see builtInDisallowedPackageNames).
+    // Their checkbox is locked, so we explain why right under the package name.
+    alwaysExcluded: Boolean,
     modifier: Modifier = Modifier,
 ) {
   // Icons are relatively expensive to load, so cache per package for the lifetime of this row.
@@ -560,12 +565,21 @@ private fun AppRow(
           }
         },
         supportingContent = {
-          Text(
-              app.packageName,
-              color = MaterialTheme.colorScheme.secondary,
-              fontSize = MaterialTheme.typography.bodySmall.fontSize,
-              letterSpacing = MaterialTheme.typography.bodySmall.letterSpacing,
-          )
+          Column {
+            Text(
+                app.packageName,
+                color = MaterialTheme.colorScheme.secondary,
+                fontSize = MaterialTheme.typography.bodySmall.fontSize,
+                letterSpacing = MaterialTheme.typography.bodySmall.letterSpacing,
+            )
+            if (alwaysExcluded) {
+              Text(
+                  stringResource(R.string.built_in_excluded_note),
+                  color = MaterialTheme.colorScheme.onSurfaceVariant,
+                  style = MaterialTheme.typography.bodySmall,
+              )
+            }
+          }
         },
         trailingContent = {
           Checkbox(

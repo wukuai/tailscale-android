@@ -337,6 +337,7 @@
     <string name="changes_apply_on_reconnect">Changes take effect immediately and briefly reconnect the VPN.</string>
     <string name="google_apps_dependency_hint">Google apps such as YouTube or Gmail also route traffic through Google Play Services. If you include one of them, also include Google Play Services (turn on \"Show system apps\" to find it), otherwise they may fail to connect.</string>
     <string name="split_tunnel_mode_info">About this mode</string>
+    <string name="built_in_excluded_note">Always excluded by Tailscale — this app breaks over a VPN, so it can\'t be changed.</string>
     <!-- Split tunneling: export/import the app selection -->
     <string name="export_selection">Export selection…</string>
     <string name="import_selection">Import selection…</string>
