@@ -335,6 +335,7 @@
     <string name="show_system_apps">Show system apps</string>
     <string name="hide_system_apps">Hide system apps</string>
     <string name="changes_apply_on_reconnect">Changes take effect immediately and briefly reconnect the VPN.</string>
+    <string name="google_apps_dependency_hint">Google apps such as YouTube or Gmail also route traffic through Google Play Services. If you include one of them, also include Google Play Services (turn on \"Show system apps\" to find it), otherwise they may fail to connect.</string>
     <string name="app_checkbox_content_description">Toggle %1$s</string>
     <string name="switch_warning_dialog_title">Selected apps will be reset</string>
     <string name="switch_warning_dialog_description">By switching filters, all your previously selected applications will be reset. Please ensure that this is intended.</string>

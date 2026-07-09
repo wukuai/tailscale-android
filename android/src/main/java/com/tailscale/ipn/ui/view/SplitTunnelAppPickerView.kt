@@ -125,6 +125,13 @@ fun SplitTunnelAppPickerView(
       else -> {
         Column(modifier = Modifier.padding(innerPadding).fillMaxSize()) {
           ModeBanner(allowSelected = allowSelected)
+          // Including an app routes ALL of its traffic through Tailscale and nothing else. Google
+          // apps delegate networking to Google Play Services (a separate package/UID), so including
+          // e.g. YouTube without it leaves that traffic outside the tunnel and the app fails to
+          // connect. Only relevant when including apps; excluding has no such dependency.
+          if (allowSelected) {
+            DependencyHint()
+          }
           AppSearchField(
               searchTerm = searchTerm,
               onValueChange = model::updateSearchTerm,
@@ -185,6 +192,21 @@ private fun ModeBanner(allowSelected: Boolean) {
           Text(description, color = onContainer, style = MaterialTheme.typography.bodySmall)
         }
       }
+}
+
+/**
+ * An informational note shown in "include" mode reminding the user that Google apps depend on
+ * Google Play Services, which must be included alongside them. Kept visually quiet (no container
+ * color) so it reads as guidance rather than a warning.
+ */
+@Composable
+private fun DependencyHint() {
+  Text(
+      stringResource(R.string.google_apps_dependency_hint),
+      style = MaterialTheme.typography.bodySmall,
+      color = MaterialTheme.colorScheme.onSurfaceVariant,
+      modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+  )
 }
 
 @Composable
