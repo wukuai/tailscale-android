@@ -27,6 +27,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
@@ -100,6 +101,7 @@ fun SplitTunnelAppPickerView(
 
   var showExportChooser by remember { mutableStateOf(false) }
   var showImportChooser by remember { mutableStateOf(false) }
+  var showModeInfo by remember { mutableStateOf(false) }
 
   val exportFileLauncher =
       rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) {
@@ -218,6 +220,10 @@ fun SplitTunnelAppPickerView(
     )
   }
 
+  if (showModeInfo) {
+    ModeInfoDialog(allowSelected = allowSelected, onDismiss = { showModeInfo = false })
+  }
+
   Scaffold(
       topBar = {
         Header(
@@ -261,14 +267,10 @@ fun SplitTunnelAppPickerView(
       }
       else -> {
         Column(modifier = Modifier.padding(innerPadding).fillMaxSize()) {
-          ModeBanner(allowSelected = allowSelected)
-          // Including an app routes ALL of its traffic through Tailscale and nothing else. Google
-          // apps delegate networking to Google Play Services (a separate package/UID), so including
-          // e.g. YouTube without it leaves that traffic outside the tunnel and the app fails to
-          // connect. Only relevant when including apps; excluding has no such dependency.
-          if (allowSelected) {
-            DependencyHint()
-          }
+          // A compact one-line mode indicator. The full mode description — and, in include mode, the
+          // Google Play Services dependency note — live behind the info icon so they don't eat the
+          // vertical space the search field and app list need.
+          ModeBanner(allowSelected = allowSelected, onInfoClick = { showModeInfo = true })
           AppSearchField(
               searchTerm = searchTerm,
               onValueChange = model::updateSearchTerm,
@@ -296,53 +298,80 @@ fun SplitTunnelAppPickerView(
 }
 
 /**
- * A colored strip at the top of the picker making the active mode unmistakable. Excluding uses a
- * warning color, including uses the Tailscale blue, so the two never look alike and the user is
- * less likely to misread which way a checkbox applies after switching modes.
+ * A compact one-line colored bar making the active mode unmistakable. Excluding uses a warning
+ * color, including uses the Tailscale blue, so the two never look alike and the user is less likely
+ * to misread which way a checkbox applies after switching modes. The longer explanation is behind
+ * the trailing info icon ([onInfoClick]) to keep the search field and list front and center.
  */
 @Composable
-private fun ModeBanner(allowSelected: Boolean) {
+private fun ModeBanner(allowSelected: Boolean, onInfoClick: () -> Unit) {
   val container = if (allowSelected) ts_color_light_blue else MaterialTheme.colorScheme.warning
   val onContainer = if (allowSelected) Color.White else MaterialTheme.colorScheme.onWarning
   val title =
       stringResource(
           if (allowSelected) R.string.included_mode_banner_title
           else R.string.excluded_mode_banner_title)
-  val description =
-      stringResource(
-          if (allowSelected) R.string.selected_apps_will_access_tailscale
-          else R.string.selected_apps_will_access_the_internet_directly_without_using_tailscale)
 
-  Box(
+  Row(
       modifier =
           Modifier.fillMaxWidth()
-              .padding(horizontal = 16.dp, vertical = 8.dp)
-              .background(container, RoundedCornerShape(12.dp))
-              .padding(horizontal = 16.dp, vertical = 12.dp)) {
-        Column {
-          Text(
-              title,
-              color = onContainer,
-              fontWeight = FontWeight.SemiBold,
-              style = MaterialTheme.typography.titleSmall)
-          Spacer(Modifier.height(2.dp))
-          Text(description, color = onContainer, style = MaterialTheme.typography.bodySmall)
+              .padding(horizontal = 16.dp, vertical = 6.dp)
+              .background(container, RoundedCornerShape(10.dp))
+              .padding(start = 14.dp, end = 4.dp),
+      verticalAlignment = Alignment.CenterVertically) {
+        Text(
+            title,
+            color = onContainer,
+            fontWeight = FontWeight.SemiBold,
+            style = MaterialTheme.typography.bodyMedium,
+            modifier = Modifier.weight(1f),
+        )
+        IconButton(onClick = onInfoClick) {
+          Icon(
+              Icons.Outlined.Info,
+              contentDescription = stringResource(R.string.split_tunnel_mode_info),
+              tint = onContainer,
+          )
         }
       }
 }
 
 /**
- * An informational note shown in "include" mode reminding the user that Google apps depend on
- * Google Play Services, which must be included alongside them. Kept visually quiet (no container
- * color) so it reads as guidance rather than a warning.
+ * The detail behind the mode bar's info icon: what the current mode does and, in include mode, the
+ * reminder that Google apps also need Google Play Services included. Shown on demand so it doesn't
+ * permanently consume the space the app list needs.
  */
 @Composable
-private fun DependencyHint() {
-  Text(
-      stringResource(R.string.google_apps_dependency_hint),
-      style = MaterialTheme.typography.bodySmall,
-      color = MaterialTheme.colorScheme.onSurfaceVariant,
-      modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+private fun ModeInfoDialog(allowSelected: Boolean, onDismiss: () -> Unit) {
+  AlertDialog(
+      onDismissRequest = onDismiss,
+      title = {
+        Text(
+            stringResource(
+                if (allowSelected) R.string.included_mode_banner_title
+                else R.string.excluded_mode_banner_title))
+      },
+      text = {
+        Column {
+          Text(
+              stringResource(
+                  if (allowSelected) R.string.selected_apps_will_access_tailscale
+                  else
+                      R.string
+                          .selected_apps_will_access_the_internet_directly_without_using_tailscale))
+          if (allowSelected) {
+            Spacer(Modifier.height(12.dp))
+            Text(
+                stringResource(R.string.google_apps_dependency_hint),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+          }
+        }
+      },
+      confirmButton = {
+        TextButton(onClick = onDismiss) { Text(stringResource(R.string.ok)) }
+      },
   )
 }
 
