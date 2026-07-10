@@ -42,7 +42,6 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -88,7 +87,6 @@ fun SplitTunnelAppPickerView(
   val selectedPackageNames by model.selectedPackageNames.collectAsState()
   val mode by model.mode.collectAsState()
   val searchTerm by model.searchTerm.collectAsState()
-  val showSystemApps by model.showSystemApps.collectAsState()
   val builtInDisallowedPackageNames: List<String> = App.get().builtInDisallowedPackageNames
   val mdmIncludedPackages by model.mdmIncludedPackages.collectAsState()
   val mdmExcludedPackages by model.mdmExcludedPackages.collectAsState()
@@ -232,6 +230,7 @@ fun SplitTunnelAppPickerView(
                   }
                   FusMenu(
                       viewModel = model,
+                      showListActions = mode != SplitTunnelMode.GLOBAL,
                       onExportClick = { showExportChooser = true },
                       onImportClick = { showImportChooser = true },
                   )
@@ -284,13 +283,6 @@ fun SplitTunnelAppPickerView(
                 searchTerm = searchTerm,
                 onValueChange = model::updateSearchTerm,
                 onClear = { model.updateSearchTerm("") },
-            )
-            SelectionToolbar(
-                selectedCount = selectedPackageNames.size,
-                showSystemApps = showSystemApps,
-                onSelectAll = { model.selectAllVisible() },
-                onDeselectAll = { model.deselectAllVisible() },
-                onToggleSystemApps = { model.toggleShowSystemApps() },
             )
             AppList(
                 model = model,
@@ -399,16 +391,14 @@ private fun AppSearchField(
     onValueChange: (String) -> Unit,
     onClear: () -> Unit,
 ) {
-  val searchLabel = stringResource(R.string.search_apps)
+  // A compact, single-line search field: no floating label (the placeholder + leading icon already
+  // name it) and tight padding, so the app list — the main content — gets the vertical space.
   OutlinedTextField(
       value = searchTerm,
       onValueChange = onValueChange,
       singleLine = true,
       modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
-      // The label provides the accessible name; avoid clearAndSetSemantics here so the text field
-      // keeps its editable/input semantics for TalkBack.
-      label = { Text(searchLabel) },
-      placeholder = { Text(stringResource(R.string.search_apps_hint)) },
+      placeholder = { Text(stringResource(R.string.search_apps)) },
       leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
       trailingIcon = {
         if (searchTerm.isNotEmpty()) {
@@ -420,36 +410,6 @@ private fun AppSearchField(
         }
       },
   )
-}
-
-@Composable
-private fun SelectionToolbar(
-    selectedCount: Int,
-    showSystemApps: Boolean,
-    onSelectAll: () -> Unit,
-    onDeselectAll: () -> Unit,
-    onToggleSystemApps: () -> Unit,
-) {
-  Row(
-      modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp),
-      verticalAlignment = Alignment.CenterVertically) {
-        Text(
-            stringResource(R.string.count_selected_apps, selectedCount),
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.weight(1f))
-        TextButton(onClick = onSelectAll) { Text(stringResource(R.string.select_all)) }
-        TextButton(onClick = onDeselectAll) { Text(stringResource(R.string.deselect_all)) }
-      }
-  Row(
-      modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 4.dp),
-      verticalAlignment = Alignment.CenterVertically) {
-        Text(
-            stringResource(R.string.show_system_apps),
-            style = MaterialTheme.typography.bodyMedium,
-            modifier = Modifier.weight(1f))
-        Switch(checked = showSystemApps, onCheckedChange = { onToggleSystemApps() })
-      }
 }
 
 @Composable
@@ -622,26 +582,57 @@ private fun AppRow(
 @Composable
 fun FusMenu(
     viewModel: SplitTunnelAppPickerViewModel,
+    showListActions: Boolean,
     onExportClick: (() -> Unit),
     onImportClick: (() -> Unit),
 ) {
   val expanded by viewModel.showHeaderMenu.collectAsState()
+  val showSystemApps by viewModel.showSystemApps.collectAsState()
+
+  fun dismiss() = viewModel.showHeaderMenu.set(false)
 
   DropdownMenu(
       expanded = expanded,
-      onDismissRequest = { viewModel.showHeaderMenu.set(false) },
+      onDismissRequest = { dismiss() },
       modifier = Modifier.background(MaterialTheme.colorScheme.surfaceContainer),
   ) {
+    // List-management actions only apply in Include/Exclude; they're kept in this menu (rather than
+    // as always-visible rows) so the search field and app list get the screen.
+    if (showListActions) {
+      MenuItem(
+          onClick = {
+            dismiss()
+            viewModel.selectAllVisible()
+          },
+          text = stringResource(R.string.select_all),
+      )
+      MenuItem(
+          onClick = {
+            dismiss()
+            viewModel.deselectAllVisible()
+          },
+          text = stringResource(R.string.deselect_all),
+      )
+      MenuItem(
+          onClick = {
+            dismiss()
+            viewModel.toggleShowSystemApps()
+          },
+          text =
+              stringResource(
+                  if (showSystemApps) R.string.hide_system_apps else R.string.show_system_apps),
+      )
+    }
     MenuItem(
         onClick = {
-          viewModel.showHeaderMenu.set(false)
+          dismiss()
           onExportClick()
         },
         text = stringResource(R.string.export_selection),
     )
     MenuItem(
         onClick = {
-          viewModel.showHeaderMenu.set(false)
+          dismiss()
           onImportClick()
         },
         text = stringResource(R.string.import_selection),
