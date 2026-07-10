@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Overrides the launcher label for debug builds so this app is
+         distinguishable from the official Tailscale app on the device. -->
+    <string name="app_name" translatable="false">Tailscale Debug</string>
+</resources>
