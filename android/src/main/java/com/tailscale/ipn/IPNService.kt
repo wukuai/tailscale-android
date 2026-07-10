@@ -10,6 +10,7 @@ import android.os.Build
 import android.system.OsConstants
 import com.tailscale.ipn.mdm.MDMSettings
 import com.tailscale.ipn.ui.model.Ipn
+import com.tailscale.ipn.ui.model.SplitTunnelMode
 import com.tailscale.ipn.ui.notifier.Notifier
 import com.tailscale.ipn.util.TSLog
 import java.util.UUID
@@ -187,50 +188,59 @@ open class IPNService : VpnService(), libtailscale.IPNService {
     val mdmDisallowed =
         MDMSettings.excludedPackages.flow.value.value?.split(",")?.map { it.trim() } ?: emptyList()
 
-    var packagesList: List<String>
-    var allowPackages: Boolean
-    if (mdmAllowed.isNotEmpty()) {
-      // An admin defined a list of packages that are exclusively allowed to be used via
-      // Tailscale, so only allow those.
-      packagesList = mdmAllowed
-      allowPackages = true
-      TSLog.d(TAG, "Included application packages were set via MDM: $mdmAllowed")
-    } else if (mdmDisallowed.isNotEmpty()) {
-      // An admin defined a list of packages that are excluded from accessing Tailscale,
-      // so ignore user definitions and only exclude those
-      packagesList = mdmDisallowed
-      allowPackages = false
-      TSLog.d(TAG, "Excluded application packages were set via MDM: $mdmDisallowed")
-    } else {
-      // Otherwise, prevent user manually disallowed apps from getting their traffic + DNS routed
-      // via Tailscale
-      packagesList = UninitializedApp.get().selectedPackageNames()
-      allowPackages = UninitializedApp.get().allowSelectedPackages()
-      TSLog.d(TAG, "Application packages were set by user: $packagesList")
+    // Resolve to an effective mode + package list. MDM, if configured, overrides the user's mode.
+    val builtInDisallowed = UninitializedApp.get().builtInDisallowedPackageNames
+    val allowList: List<String>?
+    val disallowList: List<String>?
+    when {
+      mdmAllowed.isNotEmpty() -> {
+        allowList = mdmAllowed
+        disallowList = null
+        TSLog.d(TAG, "Included application packages were set via MDM: $mdmAllowed")
+      }
+      mdmDisallowed.isNotEmpty() -> {
+        allowList = null
+        disallowList = mdmDisallowed + builtInDisallowed
+        TSLog.d(TAG, "Excluded application packages were set via MDM: $mdmDisallowed")
+      }
+      else ->
+          when (UninitializedApp.get().splitTunnelMode()) {
+            SplitTunnelMode.INCLUDE -> {
+              allowList = UninitializedApp.get().includedPackageNames()
+              disallowList = null
+              TSLog.d(TAG, "Split tunnel mode INCLUDE: $allowList")
+            }
+            SplitTunnelMode.EXCLUDE -> {
+              allowList = null
+              disallowList = UninitializedApp.get().excludedPackageNames() + builtInDisallowed
+              TSLog.d(TAG, "Split tunnel mode EXCLUDE: $disallowList")
+            }
+            SplitTunnelMode.GLOBAL -> {
+              // All apps use Tailscale; only the always-problematic built-ins are kept out.
+              allowList = null
+              disallowList = builtInDisallowed
+              TSLog.d(TAG, "Split tunnel mode GLOBAL")
+            }
+          }
     }
 
-    if (allowPackages) {
-      // Our own app must also be routed through the tunnel. Some traffic
-      // originates from Tailscale's own process over an OS socket bound to our
-      // UID rather than the userspace netstack — most importantly the exit-node
-      // DNS forwarder, which dials the exit node's peerapi (…:PORT/dns-query) to
-      // resolve names. In allowed-apps mode only the selected apps are routed
-      // via the VPN, so without this our own UID is left on the underlying
-      // network and cannot reach the exit node's tailnet address; DNS then times
-      // out and every included app fails to resolve anything. (In excluded-apps
-      // mode our app is implicitly routed, so this only bites the allow path.)
-      // The WireGuard transport sockets are protected and bypass the VPN
-      // regardless, so routing our own app through the tunnel does not loop.
+    if (allowList != null) {
+      // Our own app must also be routed through the tunnel. Some traffic originates from
+      // Tailscale's own process over an OS socket bound to our UID rather than the userspace
+      // netstack — most importantly the exit-node DNS forwarder, which dials the exit node's
+      // peerapi (…:PORT/dns-query) to resolve names. In allowed-apps mode only the listed apps are
+      // routed via the VPN, so without this our own UID is left on the underlying network and
+      // cannot reach the exit node's tailnet address; DNS then times out and every included app
+      // fails to resolve. (Global/exclude route our app implicitly, so this only bites allow-list
+      // mode.) The WireGuard transport sockets are protected and bypass the VPN regardless, so
+      // routing our own app through the tunnel does not loop.
       allowApp(b, applicationContext.packageName)
-      for (packageName in packagesList) {
+      for (packageName in allowList) {
         TSLog.d(TAG, "Including app: $packageName")
         allowApp(b, packageName)
       }
     } else {
-      // Make sure to also exclude hard-coded apps that are known to cause issues
-      packagesList += UninitializedApp.get().builtInDisallowedPackageNames
-
-      for (packageName in packagesList) {
+      for (packageName in disallowList ?: builtInDisallowed) {
         TSLog.d(TAG, "Disallowing app: $packageName")
         disallowApp(b, packageName)
       }

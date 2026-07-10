@@ -31,6 +31,7 @@ import com.tailscale.ipn.ui.localapi.Client
 import com.tailscale.ipn.ui.localapi.Request
 import com.tailscale.ipn.ui.model.Ipn
 import com.tailscale.ipn.ui.model.Netmap
+import com.tailscale.ipn.ui.model.SplitTunnelMode
 import com.tailscale.ipn.ui.notifier.HealthNotifier
 import com.tailscale.ipn.ui.notifier.Notifier
 import com.tailscale.ipn.ui.viewModel.AppViewModel
@@ -512,13 +513,17 @@ open class UninitializedApp : Application() {
     // the VPN (i.e. we're logged in and machine is authorized).
     private const val ABLE_TO_START_VPN_KEY = "ableToStartVPN"
 
-    // The value is 'disallowedApps' as it used to represent
-    // only disallowed applications. This has been changed
-    // and allowing/disallowing is based on ALLOW_SELECTED_APPS_KEY
-    //
-    // The value is kept the same to not reset everyone's configuration
+    // Legacy split-tunnel keys, kept only for one-time migration into the newer scheme below.
+    // SELECTED_APPS_KEY was historically a single shared list ('disallowedApps') whose meaning
+    // depended on ALLOW_SELECTED_APPS_KEY (true = include, false = exclude).
     private const val SELECTED_APPS_KEY = "disallowedApps"
     private const val ALLOW_SELECTED_APPS_KEY = "allowSelectedApps"
+
+    // Current split-tunnel scheme: an explicit mode plus separate include/exclude lists, so
+    // switching between Global/Include/Exclude never discards the other mode's selection.
+    private const val SPLIT_TUNNEL_MODE_KEY = "splitTunnelMode"
+    private const val INCLUDED_APPS_KEY = "includedApps"
+    private const val EXCLUDED_APPS_KEY = "excludedApps"
 
     private const val IS_CLIENT_LOGGING_ENABLED_KEY = "isClientLoggingEnabled"
     // File for shared preferences that are not encrypted.
@@ -718,51 +723,82 @@ open class UninitializedApp : Application() {
     App.get().getLibtailscaleApp().setClientLoggingEnabled(getIsClientLoggingEnabled())
   }
 
-  fun updateUserSelectedPackages(packageNames: List<String>) {
-    if (packageNames.any { it.isEmpty() }) {
-      TSLog.e(TAG, "updateUserSelectedPackage called with empty packageName(s)")
-      return
-    }
+  // Migrates the legacy single-list scheme into the mode + include/exclude scheme, once. An old
+  // include selection becomes the include list; an old exclude selection becomes the exclude list.
+  // (Old exclude-with-empty behaves like Global, but is kept as Exclude so behavior is unchanged;
+  // the user can pick Global explicitly.)
+  private fun ensureSplitTunnelMigrated() {
+    val prefs = getUnencryptedPrefs()
+    if (prefs.contains(SPLIT_TUNNEL_MODE_KEY)) return
+    val legacy = prefs.getStringSet(SELECTED_APPS_KEY, emptySet()) ?: emptySet()
+    val wasInclude = prefs.getBoolean(ALLOW_SELECTED_APPS_KEY, false)
+    prefs
+        .edit()
+        .putString(
+            SPLIT_TUNNEL_MODE_KEY,
+            (if (wasInclude) SplitTunnelMode.INCLUDE else SplitTunnelMode.EXCLUDE).storageValue)
+        .putStringSet(INCLUDED_APPS_KEY, if (wasInclude) legacy else emptySet())
+        .putStringSet(EXCLUDED_APPS_KEY, if (wasInclude) emptySet() else legacy)
+        .apply()
+  }
 
-    getUnencryptedPrefs().edit().putStringSet(SELECTED_APPS_KEY, packageNames.toSet()).apply()
+  fun splitTunnelMode(): SplitTunnelMode {
+    ensureSplitTunnelMigrated()
+    return SplitTunnelMode.fromStorage(getUnencryptedPrefs().getString(SPLIT_TUNNEL_MODE_KEY, null))
+  }
 
+  /** Changes the mode without touching either app list, then restarts the VPN. */
+  fun setSplitTunnelMode(mode: SplitTunnelMode) {
+    ensureSplitTunnelMigrated()
+    getUnencryptedPrefs().edit().putString(SPLIT_TUNNEL_MODE_KEY, mode.storageValue).apply()
     this.restartVPN()
   }
 
-  fun switchUserSelectedPackages() {
+  fun includedPackageNames(): List<String> {
+    ensureSplitTunnelMigrated()
+    return getUnencryptedPrefs().getStringSet(INCLUDED_APPS_KEY, emptySet())?.toList() ?: emptyList()
+  }
+
+  fun excludedPackageNames(): List<String> {
+    ensureSplitTunnelMigrated()
+    return getUnencryptedPrefs().getStringSet(EXCLUDED_APPS_KEY, emptySet())?.toList() ?: emptyList()
+  }
+
+  fun updateIncludedPackages(packageNames: List<String>) {
+    ensureSplitTunnelMigrated()
     getUnencryptedPrefs()
         .edit()
-        .putBoolean(ALLOW_SELECTED_APPS_KEY, !allowSelectedPackages())
+        .putStringSet(INCLUDED_APPS_KEY, packageNames.filter { it.isNotEmpty() }.toSet())
         .apply()
-    getUnencryptedPrefs().edit().putStringSet(SELECTED_APPS_KEY, setOf()).apply()
+    this.restartVPN()
+  }
 
+  fun updateExcludedPackages(packageNames: List<String>) {
+    ensureSplitTunnelMigrated()
+    getUnencryptedPrefs()
+        .edit()
+        .putStringSet(EXCLUDED_APPS_KEY, packageNames.filter { it.isNotEmpty() }.toSet())
+        .apply()
     this.restartVPN()
   }
 
   /**
-   * Atomically sets both the split-tunnel mode and the selected packages, then restarts the VPN.
-   * Used when importing a backup: unlike [switchUserSelectedPackages] (which intentionally clears
-   * the selection when the user flips the mode), this preserves the imported selection while also
-   * setting the mode it was captured in. Package names that are not installed are kept; the VPN
-   * builder skips them until the app is installed.
+   * Atomically sets the mode and both lists, then restarts the VPN once. Used by import so a
+   * restore doesn't trigger multiple reconnects or leave the mode and lists briefly inconsistent.
    */
-  fun importUserSelectedPackages(allowSelected: Boolean, packageNames: List<String>) {
+  fun applyImportedSelection(
+      mode: SplitTunnelMode,
+      included: List<String>,
+      excluded: List<String>
+  ) {
+    ensureSplitTunnelMigrated()
     getUnencryptedPrefs()
         .edit()
-        .putBoolean(ALLOW_SELECTED_APPS_KEY, allowSelected)
-        .putStringSet(SELECTED_APPS_KEY, packageNames.filter { it.isNotEmpty() }.toSet())
+        .putString(SPLIT_TUNNEL_MODE_KEY, mode.storageValue)
+        .putStringSet(INCLUDED_APPS_KEY, included.filter { it.isNotEmpty() }.toSet())
+        .putStringSet(EXCLUDED_APPS_KEY, excluded.filter { it.isNotEmpty() }.toSet())
         .apply()
-
     this.restartVPN()
-  }
-
-  fun selectedPackageNames(): List<String> {
-    return getUnencryptedPrefs().getStringSet(SELECTED_APPS_KEY, emptySet())?.toList()
-        ?: emptyList()
-  }
-
-  fun allowSelectedPackages(): Boolean {
-    return getUnencryptedPrefs().getBoolean(ALLOW_SELECTED_APPS_KEY, false)
   }
 
   fun getAppScopedViewModel(): AppViewModel {

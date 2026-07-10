@@ -39,6 +39,9 @@ import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -66,6 +69,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.tailscale.ipn.App
 import com.tailscale.ipn.R
 import com.tailscale.ipn.ui.model.SplitTunnelBackup
+import com.tailscale.ipn.ui.model.SplitTunnelMode
 import com.tailscale.ipn.ui.theme.onWarning
 import com.tailscale.ipn.ui.theme.ts_color_light_blue
 import com.tailscale.ipn.ui.theme.warning
@@ -82,14 +86,13 @@ fun SplitTunnelAppPickerView(
 ) {
   val filteredApps by model.filteredApps.collectAsState()
   val selectedPackageNames by model.selectedPackageNames.collectAsState()
-  val allowSelected by model.allowSelected.collectAsState()
+  val mode by model.mode.collectAsState()
   val searchTerm by model.searchTerm.collectAsState()
   val showSystemApps by model.showSystemApps.collectAsState()
   val builtInDisallowedPackageNames: List<String> = App.get().builtInDisallowedPackageNames
   val mdmIncludedPackages by model.mdmIncludedPackages.collectAsState()
   val mdmExcludedPackages by model.mdmExcludedPackages.collectAsState()
   val showHeaderMenu by model.showHeaderMenu.collectAsState()
-  val showSwitchDialog by model.showSwitchDialog.collectAsState()
   val pendingImport by model.pendingImport.collectAsState()
   val importError by model.importError.collectAsState()
 
@@ -121,17 +124,6 @@ fun SplitTunnelAppPickerView(
           model.prepareImport(readTextFromUri(context, uri) ?: "")
         }
       }
-
-  if (showSwitchDialog) {
-    SwitchAlertDialog(
-        allowSelected = allowSelected,
-        onConfirm = {
-          model.showSwitchDialog.set(false)
-          model.performSelectionSwitch()
-        },
-        onDismiss = { model.showSwitchDialog.set(false) },
-    )
-  }
 
   if (showExportChooser) {
     BackupMethodDialog(
@@ -221,7 +213,7 @@ fun SplitTunnelAppPickerView(
   }
 
   if (showModeInfo) {
-    ModeInfoDialog(allowSelected = allowSelected, onDismiss = { showModeInfo = false })
+    ModeInfoDialog(mode = mode, onDismiss = { showModeInfo = false })
   }
 
   Scaffold(
@@ -230,16 +222,22 @@ fun SplitTunnelAppPickerView(
             titleRes = R.string.split_tunneling,
             onBack = backToSettings,
             actions = {
-              Row {
-                FusMenu(
-                    viewModel = model,
-                    showBackupItems = !managed,
-                    onSwitchClick = { model.showSwitchDialog.set(true) },
-                    onExportClick = { showExportChooser = true },
-                    onImportClick = { showImportChooser = true },
-                )
-                IconButton(onClick = { model.showHeaderMenu.set(!showHeaderMenu) }) {
-                  Icon(Icons.Default.MoreVert, "menu")
+              // When managed by MDM the picker is read-only, so there are no actions to offer.
+              if (!managed) {
+                Row {
+                  IconButton(onClick = { showModeInfo = true }) {
+                    Icon(
+                        Icons.Outlined.Info,
+                        contentDescription = stringResource(R.string.split_tunnel_mode_info))
+                  }
+                  FusMenu(
+                      viewModel = model,
+                      onExportClick = { showExportChooser = true },
+                      onImportClick = { showImportChooser = true },
+                  )
+                  IconButton(onClick = { model.showHeaderMenu.set(!showHeaderMenu) }) {
+                    Icon(Icons.Default.MoreVert, "menu")
+                  }
                 }
               }
             },
@@ -267,30 +265,42 @@ fun SplitTunnelAppPickerView(
       }
       else -> {
         Column(modifier = Modifier.padding(innerPadding).fillMaxSize()) {
-          // A compact one-line mode indicator. The full mode description — and, in include mode, the
-          // Google Play Services dependency note — live behind the info icon so they don't eat the
-          // vertical space the search field and app list need.
-          ModeBanner(allowSelected = allowSelected, onInfoClick = { showModeInfo = true })
-          AppSearchField(
-              searchTerm = searchTerm,
-              onValueChange = model::updateSearchTerm,
-              onClear = { model.updateSearchTerm("") },
-          )
-          SelectionToolbar(
-              selectedCount = selectedPackageNames.size,
-              showSystemApps = showSystemApps,
-              onSelectAll = { model.selectAllVisible() },
-              onDeselectAll = { model.deselectAllVisible() },
-              onToggleSystemApps = { model.toggleShowSystemApps() },
-          )
-          AppList(
-              model = model,
-              filteredApps = filteredApps,
-              searchTerm = searchTerm,
-              allowSelected = allowSelected,
-              selectedPackageNames = selectedPackageNames,
-              builtInDisallowedPackageNames = builtInDisallowedPackageNames,
-          )
+          // One-tap switch between the three modes. Details for the current mode live behind the
+          // info icon in the top bar, keeping this row and the list compact.
+          ModeSelector(mode = mode, onSelect = { model.setMode(it) })
+          if (mode == SplitTunnelMode.GLOBAL) {
+            // No per-app selection in global mode; explain and point at the other two modes.
+            Box(
+                modifier = Modifier.fillMaxSize().padding(horizontal = 24.dp, vertical = 32.dp),
+                contentAlignment = Alignment.TopCenter) {
+                  Text(
+                      stringResource(R.string.global_mode_empty_state),
+                      style = MaterialTheme.typography.bodyMedium,
+                      color = MaterialTheme.colorScheme.onSurfaceVariant,
+                  )
+                }
+          } else {
+            AppSearchField(
+                searchTerm = searchTerm,
+                onValueChange = model::updateSearchTerm,
+                onClear = { model.updateSearchTerm("") },
+            )
+            SelectionToolbar(
+                selectedCount = selectedPackageNames.size,
+                showSystemApps = showSystemApps,
+                onSelectAll = { model.selectAllVisible() },
+                onDeselectAll = { model.deselectAllVisible() },
+                onToggleSystemApps = { model.toggleShowSystemApps() },
+            )
+            AppList(
+                model = model,
+                filteredApps = filteredApps,
+                searchTerm = searchTerm,
+                allowSelected = mode == SplitTunnelMode.INCLUDE,
+                selectedPackageNames = selectedPackageNames,
+                builtInDisallowedPackageNames = builtInDisallowedPackageNames,
+            )
+          }
         }
       }
     }
@@ -298,68 +308,76 @@ fun SplitTunnelAppPickerView(
 }
 
 /**
- * A compact one-line colored bar making the active mode unmistakable. Excluding uses a warning
- * color, including uses the Tailscale blue, so the two never look alike and the user is less likely
- * to misread which way a checkbox applies after switching modes. The longer explanation is behind
- * the trailing info icon ([onInfoClick]) to keep the search field and list front and center.
+ * A one-tap segmented switch between Global / Include / Exclude. The selected segment is tinted per
+ * mode (blue for include, warning for exclude, neutral for global) so the active mode reads at a
+ * glance without a separate colored banner. Details live behind the top-bar info icon.
  */
 @Composable
-private fun ModeBanner(allowSelected: Boolean, onInfoClick: () -> Unit) {
-  val container = if (allowSelected) ts_color_light_blue else MaterialTheme.colorScheme.warning
-  val onContainer = if (allowSelected) Color.White else MaterialTheme.colorScheme.onWarning
-  val title =
-      stringResource(
-          if (allowSelected) R.string.included_mode_banner_title
-          else R.string.excluded_mode_banner_title)
-
-  Row(
-      modifier =
-          Modifier.fillMaxWidth()
-              .padding(horizontal = 16.dp, vertical = 6.dp)
-              .background(container, RoundedCornerShape(10.dp))
-              .padding(start = 14.dp, end = 4.dp),
-      verticalAlignment = Alignment.CenterVertically) {
-        Text(
-            title,
-            color = onContainer,
-            fontWeight = FontWeight.SemiBold,
-            style = MaterialTheme.typography.bodyMedium,
-            modifier = Modifier.weight(1f),
-        )
-        IconButton(onClick = onInfoClick) {
-          Icon(
-              Icons.Outlined.Info,
-              contentDescription = stringResource(R.string.split_tunnel_mode_info),
-              tint = onContainer,
-          )
+private fun ModeSelector(mode: SplitTunnelMode, onSelect: (SplitTunnelMode) -> Unit) {
+  val entries =
+      listOf(
+          SplitTunnelMode.GLOBAL to R.string.mode_global,
+          SplitTunnelMode.INCLUDE to R.string.mode_include,
+          SplitTunnelMode.EXCLUDE to R.string.mode_exclude,
+      )
+  SingleChoiceSegmentedButtonRow(
+      modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
+        entries.forEachIndexed { index, (m, labelRes) ->
+          val activeContainer =
+              when (m) {
+                SplitTunnelMode.INCLUDE -> ts_color_light_blue
+                SplitTunnelMode.EXCLUDE -> MaterialTheme.colorScheme.warning
+                SplitTunnelMode.GLOBAL -> MaterialTheme.colorScheme.secondaryContainer
+              }
+          val activeContent =
+              when (m) {
+                SplitTunnelMode.INCLUDE -> Color.White
+                SplitTunnelMode.EXCLUDE -> MaterialTheme.colorScheme.onWarning
+                SplitTunnelMode.GLOBAL -> MaterialTheme.colorScheme.onSecondaryContainer
+              }
+          SegmentedButton(
+              selected = mode == m,
+              onClick = { onSelect(m) },
+              shape = SegmentedButtonDefaults.itemShape(index, entries.size),
+              colors =
+                  SegmentedButtonDefaults.colors(
+                      activeContainerColor = activeContainer,
+                      activeContentColor = activeContent,
+                  ),
+          ) {
+            Text(stringResource(labelRes))
+          }
         }
       }
 }
 
 /**
- * The detail behind the mode bar's info icon: what the current mode does and, in include mode, the
+ * The detail behind the top-bar info icon: what the current mode does, and — in include mode — the
  * reminder that Google apps also need Google Play Services included. Shown on demand so it doesn't
  * permanently consume the space the app list needs.
  */
 @Composable
-private fun ModeInfoDialog(allowSelected: Boolean, onDismiss: () -> Unit) {
+private fun ModeInfoDialog(mode: SplitTunnelMode, onDismiss: () -> Unit) {
+  val titleRes =
+      when (mode) {
+        SplitTunnelMode.GLOBAL -> R.string.global_mode_title
+        SplitTunnelMode.INCLUDE -> R.string.included_mode_banner_title
+        SplitTunnelMode.EXCLUDE -> R.string.excluded_mode_banner_title
+      }
+  val descRes =
+      when (mode) {
+        SplitTunnelMode.GLOBAL -> R.string.global_mode_description
+        SplitTunnelMode.INCLUDE -> R.string.selected_apps_will_access_tailscale
+        SplitTunnelMode.EXCLUDE ->
+            R.string.selected_apps_will_access_the_internet_directly_without_using_tailscale
+      }
   AlertDialog(
       onDismissRequest = onDismiss,
-      title = {
-        Text(
-            stringResource(
-                if (allowSelected) R.string.included_mode_banner_title
-                else R.string.excluded_mode_banner_title))
-      },
+      title = { Text(stringResource(titleRes)) },
       text = {
         Column {
-          Text(
-              stringResource(
-                  if (allowSelected) R.string.selected_apps_will_access_tailscale
-                  else
-                      R.string
-                          .selected_apps_will_access_the_internet_directly_without_using_tailscale))
-          if (allowSelected) {
+          Text(stringResource(descRes))
+          if (mode == SplitTunnelMode.INCLUDE) {
             Spacer(Modifier.height(12.dp))
             Text(
                 stringResource(R.string.google_apps_dependency_hint),
@@ -604,13 +622,10 @@ private fun AppRow(
 @Composable
 fun FusMenu(
     viewModel: SplitTunnelAppPickerViewModel,
-    showBackupItems: Boolean,
-    onSwitchClick: (() -> Unit),
     onExportClick: (() -> Unit),
     onImportClick: (() -> Unit),
 ) {
   val expanded by viewModel.showHeaderMenu.collectAsState()
-  val allowSelected by viewModel.allowSelected.collectAsState()
 
   DropdownMenu(
       expanded = expanded,
@@ -620,29 +635,17 @@ fun FusMenu(
     MenuItem(
         onClick = {
           viewModel.showHeaderMenu.set(false)
-          onSwitchClick()
+          onExportClick()
         },
-        text =
-            stringResource(
-                if (allowSelected) R.string.switch_to_select_to_exclude
-                else R.string.switch_to_select_to_include),
+        text = stringResource(R.string.export_selection),
     )
-    if (showBackupItems) {
-      MenuItem(
-          onClick = {
-            viewModel.showHeaderMenu.set(false)
-            onExportClick()
-          },
-          text = stringResource(R.string.export_selection),
-      )
-      MenuItem(
-          onClick = {
-            viewModel.showHeaderMenu.set(false)
-            onImportClick()
-          },
-          text = stringResource(R.string.import_selection),
-      )
-    }
+    MenuItem(
+        onClick = {
+          viewModel.showHeaderMenu.set(false)
+          onImportClick()
+        },
+        text = stringResource(R.string.import_selection),
+    )
   }
 }
 
@@ -690,8 +693,11 @@ private fun ImportConfirmDialog(
 ) {
   val modeText =
       stringResource(
-          if (preview.backup.allowSelected) R.string.import_mode_include
-          else R.string.import_mode_exclude)
+          when (preview.backup.splitMode) {
+            SplitTunnelMode.GLOBAL -> R.string.import_mode_global
+            SplitTunnelMode.INCLUDE -> R.string.import_mode_include
+            SplitTunnelMode.EXCLUDE -> R.string.import_mode_exclude
+          })
   AlertDialog(
       onDismissRequest = onDismiss,
       title = { Text(stringResource(R.string.import_confirm_title)) },
@@ -767,32 +773,4 @@ private fun shareText(context: Context, text: String) {
         putExtra(Intent.EXTRA_TEXT, text)
       }
   context.startActivity(Intent.createChooser(send, null))
-}
-
-@Composable
-fun SwitchAlertDialog(allowSelected: Boolean, onConfirm: (() -> Unit), onDismiss: (() -> Unit)) {
-  val switchString =
-      stringResource(
-          if (allowSelected) R.string.switch_to_select_to_exclude
-          else R.string.switch_to_select_to_include)
-  val switchDescription =
-      stringResource(
-          if (allowSelected)
-              R.string.selected_apps_will_access_the_internet_directly_without_using_tailscale
-          else R.string.selected_apps_will_access_tailscale)
-
-  AlertDialog(
-      title = { Text(text = "$switchString?") },
-      text = {
-        Text(
-            text =
-                stringResource(R.string.your_current_selection_will_be_cleared) +
-                    "\n$switchDescription")
-      },
-      onDismissRequest = onDismiss,
-      confirmButton = { TextButton(onClick = onConfirm) { Text(text = switchString) } },
-      dismissButton = {
-        TextButton(onClick = onDismiss) { Text(text = stringResource(R.string.cancel)) }
-      },
-  )
 }

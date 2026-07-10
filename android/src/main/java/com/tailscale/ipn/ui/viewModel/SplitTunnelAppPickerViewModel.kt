@@ -9,6 +9,7 @@ import com.tailscale.ipn.App
 import com.tailscale.ipn.mdm.MDMSettings
 import com.tailscale.ipn.mdm.SettingState
 import com.tailscale.ipn.ui.model.SplitTunnelBackup
+import com.tailscale.ipn.ui.model.SplitTunnelMode
 import com.tailscale.ipn.ui.util.InstalledApp
 import com.tailscale.ipn.ui.util.InstalledAppsManager
 import com.tailscale.ipn.ui.util.set
@@ -71,11 +72,12 @@ class SplitTunnelAppPickerViewModel : ViewModel() {
               started = SharingStarted.WhileSubscribed(5000),
               initialValue = listOf(),
           )
+  // The apps shown/checked for the *current* mode: the include list in Include mode, the exclude
+  // list (plus built-in disallowed) in Exclude mode, empty in Global.
   val selectedPackageNames: StateFlow<List<String>> = MutableStateFlow(listOf())
 
-  val allowSelected: StateFlow<Boolean> = MutableStateFlow(App.get().allowSelectedPackages())
+  val mode: StateFlow<SplitTunnelMode> = MutableStateFlow(App.get().splitTunnelMode())
   val showHeaderMenu: StateFlow<Boolean> = MutableStateFlow(false)
-  val showSwitchDialog: StateFlow<Boolean> = MutableStateFlow(false)
 
   // Packages that are part of the stored selection but not installed on this device (typically
   // restored from a backup before the app was reinstalled). They are kept and re-saved so editing
@@ -145,28 +147,33 @@ class SplitTunnelAppPickerViewModel : ViewModel() {
   }
 
   private fun initSelectedPackageNames() {
-    allowSelected.set(App.get().allowSelectedPackages())
-    val stored = App.get().selectedPackageNames().toSet()
+    val m = App.get().splitTunnelMode()
+    mode.set(m)
     val installed = installedApps.value.map { it.packageName }.toSet()
-    // Remember stored packages that aren't installed here so a later edit doesn't drop them.
-    notInstalledSelected.set(stored - installed)
-    selectedPackageNames.set(
-        stored
-            .let {
-              if (!allowSelected.value) {
-                it.union(App.get().builtInDisallowedPackageNames)
-              } else {
-                it
-              }
-            }
-            .intersect(installed)
-            .toList())
+    when (m) {
+      SplitTunnelMode.INCLUDE -> {
+        val stored = App.get().includedPackageNames().toSet()
+        // Remember stored packages that aren't installed here so a later edit doesn't drop them.
+        notInstalledSelected.set(stored - installed)
+        selectedPackageNames.set(stored.intersect(installed).toList())
+      }
+      SplitTunnelMode.EXCLUDE -> {
+        val stored = App.get().excludedPackageNames().toSet()
+        notInstalledSelected.set(stored - installed)
+        selectedPackageNames.set(
+            stored.union(App.get().builtInDisallowedPackageNames).intersect(installed).toList())
+      }
+      SplitTunnelMode.GLOBAL -> {
+        notInstalledSelected.set(emptySet())
+        selectedPackageNames.set(emptyList())
+      }
+    }
   }
 
-  fun performSelectionSwitch() {
-    App.get().switchUserSelectedPackages()
-    // Preserve the search term and system-app visibility across the mode switch so the user's
-    // context is not reset; only the selection itself is cleared (the two modes share one set).
+  /** Switches mode without discarding either list, then reloads the new mode's selection. */
+  fun setMode(newMode: SplitTunnelMode) {
+    if (newMode == mode.value) return
+    App.get().setSplitTunnelMode(newMode)
     initSelectedPackageNames()
   }
 
@@ -224,10 +231,13 @@ class SplitTunnelAppPickerViewModel : ViewModel() {
         viewModelScope.launch {
           delay(500) // Wait to batch multiple rapid updates
           // Union with not-installed packages so edits never drop entries restored from a backup
-          // for apps that aren't installed yet.
-          App.get()
-              .updateUserSelectedPackages(
-                  (selectedPackageNames.value + notInstalledSelected.value).distinct())
+          // for apps that aren't installed yet. Saves to the current mode's list.
+          val all = (selectedPackageNames.value + notInstalledSelected.value).distinct()
+          when (mode.value) {
+            SplitTunnelMode.INCLUDE -> App.get().updateIncludedPackages(all)
+            SplitTunnelMode.EXCLUDE -> App.get().updateExcludedPackages(all)
+            SplitTunnelMode.GLOBAL -> {} // Global has no per-app list.
+          }
         }
   }
 
@@ -244,7 +254,7 @@ class SplitTunnelAppPickerViewModel : ViewModel() {
             .distinct()
             .filterNot { builtIn.contains(it) }
             .map { it to (labelByPkg[it] ?: "") }
-    return SplitTunnelBackup.encode(allowSelected.value, packages)
+    return SplitTunnelBackup.encode(mode.value, packages)
   }
 
   /** Suggested file name for an exported backup, e.g. `tailscale-split-tunnel-2026-07-10.json`. */
@@ -269,7 +279,9 @@ class SplitTunnelAppPickerViewModel : ViewModel() {
                   totalCount = pkgs.size,
                   notInstalledCount = pkgs.count { !installed.contains(it) },
                   currentCount = current,
-                  canMerge = backup.allowSelected == allowSelected.value))
+                  // Merge only makes sense within the same list-based mode; Global has no list.
+                  canMerge =
+                      backup.splitMode == mode.value && backup.splitMode != SplitTunnelMode.GLOBAL))
         }
         .onFailure {
           importError.set(
@@ -285,12 +297,38 @@ class SplitTunnelAppPickerViewModel : ViewModel() {
    */
   fun applyImport(replace: Boolean) {
     val preview = pendingImport.value ?: return
-    val backupPkgs = preview.backup.apps.map { it.pkg }.filter { it.isNotEmpty() }.distinct()
+    val backup = preview.backup
+    val backupPkgs = backup.apps.map { it.pkg }.filter { it.isNotEmpty() }.distinct()
+    // Preserve the list the backup doesn't touch (each mode has its own list).
+    val currentIncluded = App.get().includedPackageNames()
+    val currentExcluded = App.get().excludedPackageNames()
     if (replace) {
-      App.get().importUserSelectedPackages(preview.backup.allowSelected, backupPkgs)
+      when (backup.splitMode) {
+        SplitTunnelMode.INCLUDE ->
+            App.get().applyImportedSelection(SplitTunnelMode.INCLUDE, backupPkgs, currentExcluded)
+        SplitTunnelMode.EXCLUDE ->
+            App.get().applyImportedSelection(SplitTunnelMode.EXCLUDE, currentIncluded, backupPkgs)
+        SplitTunnelMode.GLOBAL ->
+            App.get()
+                .applyImportedSelection(SplitTunnelMode.GLOBAL, currentIncluded, currentExcluded)
+      }
     } else {
-      val current = (selectedPackageNames.value + notInstalledSelected.value).distinct()
-      App.get().importUserSelectedPackages(allowSelected.value, (current + backupPkgs).distinct())
+      // Merge into the current (matching, list-based) mode.
+      when (mode.value) {
+        SplitTunnelMode.INCLUDE ->
+            App.get()
+                .applyImportedSelection(
+                    SplitTunnelMode.INCLUDE,
+                    (currentIncluded + backupPkgs).distinct(),
+                    currentExcluded)
+        SplitTunnelMode.EXCLUDE ->
+            App.get()
+                .applyImportedSelection(
+                    SplitTunnelMode.EXCLUDE,
+                    currentIncluded,
+                    (currentExcluded + backupPkgs).distinct())
+        SplitTunnelMode.GLOBAL -> {}
+      }
     }
     pendingImport.set(null)
     initSelectedPackageNames()

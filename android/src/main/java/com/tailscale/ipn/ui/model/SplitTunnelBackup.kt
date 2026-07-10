@@ -21,7 +21,7 @@ import kotlinx.serialization.json.Json
 data class SplitTunnelBackup(
     val type: String = TYPE,
     val version: Int = VERSION,
-    // "include" (only selected apps use Tailscale) or "exclude" (selected apps bypass Tailscale).
+    // "global", "include", or "exclude". For global, [apps] is empty.
     val mode: String,
     val apps: List<BackupApp>,
 ) {
@@ -33,14 +33,13 @@ data class SplitTunnelBackup(
       @SerialName("label") val label: String = "",
   )
 
-  val allowSelected: Boolean
-    get() = mode == MODE_INCLUDE
+  val splitMode: SplitTunnelMode
+    get() = SplitTunnelMode.fromStorage(mode)
 
   companion object {
     const val TYPE = "tailscale-split-tunnel"
-    const val VERSION = 1
-    const val MODE_INCLUDE = "include"
-    const val MODE_EXCLUDE = "exclude"
+    // Bumped to 2 when Global became a mode. Version-1 backups (include/exclude only) still import.
+    const val VERSION = 2
 
     private val json = Json {
       prettyPrint = true
@@ -48,10 +47,10 @@ data class SplitTunnelBackup(
       encodeDefaults = true
     }
 
-    fun encode(mode: Boolean, packages: List<Pair<String, String>>): String {
+    fun encode(mode: SplitTunnelMode, packages: List<Pair<String, String>>): String {
       val backup =
           SplitTunnelBackup(
-              mode = if (mode) MODE_INCLUDE else MODE_EXCLUDE,
+              mode = mode.storageValue,
               apps = packages.map { BackupApp(pkg = it.first, label = it.second) })
       return json.encodeToString(backup)
     }
@@ -73,7 +72,9 @@ data class SplitTunnelBackup(
       if (parsed.version > VERSION) {
         return Result.failure(BackupParseException(ParseError.NEWER_VERSION))
       }
-      if (parsed.mode != MODE_INCLUDE && parsed.mode != MODE_EXCLUDE) {
+      val validMode =
+          SplitTunnelMode.entries.any { it.storageValue == parsed.mode }
+      if (!validMode) {
         return Result.failure(BackupParseException(ParseError.NOT_A_BACKUP))
       }
       return Result.success(parsed)
