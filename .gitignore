@@ -52,5 +52,3 @@ libtailscale-sources.jar
 
 tailscale.version
 
-# Local build environment helper (machine-specific paths)
-.build-env.sh
